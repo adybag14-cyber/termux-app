@@ -118,17 +118,11 @@ jobs:
           path: termux-docker
           persist-credentials: false
 
-      # A hosted arm64 kernel does not guarantee 32-bit ARM execution.
-      # Both Dockerfile RUN instructions and the independent smoke need it.
-      - name: Enable ARMv7 on 64-bit runners
-        if: matrix.architecture == 'arm'
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        with:
-          platforms: arm
-          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
-          cache-image: false
-
+      # Keep ARMv7 native. A blanket binfmt registration replaces working
+      # native execution, and emulating Bionic can hang at the very first
+      # RUN on the hosted Docker profile. Fail closed on incompatible hosts.
       - name: Build image
+        timeout-minutes: 15
         working-directory: termux-docker
         env:
           TERMUX_ARCH: ${{ matrix.architecture }}
@@ -137,6 +131,19 @@ jobs:
           set -euo pipefail
           if [[ "$TERMUX_PACKAGE_MANAGER" == pacman ]]; then
             source "$GITHUB_WORKSPACE/ci-tools/.github/scripts/pacman-primary.bash"
+          fi
+          if [[ "$TERMUX_ARCH" == arm ]]; then
+            # Diagnose the known hosted-runner failure without masking the
+            # exit status, changing Docker policy or retrying a broken build.
+            if ./generate.sh 2>&1 | tee "$RUNNER_TEMP/termux-arm.log"; then
+              exit 0
+            else
+              status=$?
+            fi
+            if grep -Fq '/bin/sh: exec format error' "$RUNNER_TEMP/termux-arm.log"; then
+              echo "::error::ARMv7 shell could not execute on this hosted ARM64 runner. Re-run the failed matrix job on a native ARMv7-capable host."
+            fi
+            exit "$status"
           fi
           ./generate.sh
 
