@@ -24,6 +24,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/build_termux_docker_release_assets.yml'
+      - '.github/scripts/arm_gate.py'
+      - '.github/scripts/test_arm_gate.py'
       - '.github/scripts/pacman-primary.bash'
       - '.github/scripts/test-pacman-primary.sh'
       - '.github/workflows/weekly-upstream-sync-release.yml'
@@ -77,10 +79,6 @@ jobs:
             package_manager: apt
             image_name: termux/termux-docker
           - runner: ubuntu-24.04-arm
-            architecture: arm
-            package_manager: apt
-            image_name: termux/termux-docker
-          - runner: ubuntu-24.04-arm
             architecture: aarch64
             package_manager: apt
             image_name: termux/termux-docker
@@ -93,24 +91,30 @@ jobs:
             package_manager: pacman
             image_name: termux/termux-docker-pacman
           - runner: ubuntu-24.04-arm
-            architecture: arm
-            package_manager: pacman
-            image_name: termux/termux-docker-pacman
-          - runner: ubuntu-24.04-arm
             architecture: aarch64
             package_manager: pacman
             image_name: termux/termux-docker-pacman
     runs-on: ${{ matrix.runner }}
-    steps:
-      - name: Checkout Pacman primary-mirror helper
-        if: matrix.package_manager == 'pacman'
+    env:
+      TERMUX_ARCH: ${{ matrix.architecture }}
+      TERMUX_PACKAGE_MANAGER: ${{ matrix.package_manager }}
+      IMAGE_NAME: ${{ matrix.image_name }}
+    steps: &image-steps
+      - name: Checkout Docker build helpers
+        if: env.TERMUX_PACKAGE_MANAGER == 'pacman' || env.TERMUX_ARCH == 'arm'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           path: ci-tools
           sparse-checkout: .github/scripts
           persist-credentials: false
 
+      - name: Check native ARMv7 execution
+        id: probe
+        if: env.TERMUX_ARCH == 'arm'
+        run: python3 -B ci-tools/.github/scripts/arm_gate.py probe
+
       - name: Checkout pinned termux-docker source
+        if: steps.probe.outputs.compatible != 'false'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: termux/termux-docker
@@ -118,39 +122,19 @@ jobs:
           path: termux-docker
           persist-credentials: false
 
-      # Keep ARMv7 native. A blanket binfmt registration replaces working
-      # native execution, and emulating Bionic can hang at the very first
-      # RUN on the hosted Docker profile. Fail closed on incompatible hosts.
       - name: Build image
-        timeout-minutes: 15
+        if: steps.probe.outputs.compatible != 'false'
+        timeout-minutes: 25
         working-directory: termux-docker
-        env:
-          TERMUX_ARCH: ${{ matrix.architecture }}
-          TERMUX_PACKAGE_MANAGER: ${{ matrix.package_manager }}
         run: |
           set -euo pipefail
           if [[ "$TERMUX_PACKAGE_MANAGER" == pacman ]]; then
             source "$GITHUB_WORKSPACE/ci-tools/.github/scripts/pacman-primary.bash"
           fi
-          if [[ "$TERMUX_ARCH" == arm ]]; then
-            # Diagnose the known hosted-runner failure without masking the
-            # exit status, changing Docker policy or retrying a broken build.
-            if ./generate.sh 2>&1 | tee "$RUNNER_TEMP/termux-arm.log"; then
-              exit 0
-            else
-              status=$?
-            fi
-            if grep -Fq '/bin/sh: exec format error' "$RUNNER_TEMP/termux-arm.log"; then
-              echo "::error::ARMv7 shell could not execute on this hosted ARM64 runner. Re-run the failed matrix job on a native ARMv7-capable host."
-            fi
-            exit "$status"
-          fi
           ./generate.sh
 
       - name: Smoke-test image
-        env:
-          IMAGE_NAME: ${{ matrix.image_name }}
-          TERMUX_ARCH: ${{ matrix.architecture }}
+        if: steps.probe.outputs.compatible != 'false'
         run: |
           set -euo pipefail
           docker image inspect "$IMAGE_NAME:$TERMUX_ARCH" >/dev/null
@@ -162,13 +146,20 @@ jobs:
             printf "termux-docker-ok "
             uname -m
           '
+          if [[ "$TERMUX_ARCH" == arm ]]; then
+            ref="$IMAGE_NAME:$TERMUX_ARCH"
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ref")" = linux/arm
+            # Metadata is not proof of a working 32-bit shell. Run real
+            # Bionic bash, then independently inspect its executable bytes.
+            docker run --rm --platform linux/arm/v7 "$ref" bash -c 'cat "$PREFIX/bin/bash"' |
+              python3 -B ci-tools/.github/scripts/arm_gate.py elf
+          fi
 
       - name: Export portable Docker image archive
+        if: steps.probe.outputs.compatible != 'false'
         id: archive
         env:
-          IMAGE_NAME: ${{ matrix.image_name }}
-          TERMUX_ARCH: ${{ matrix.architecture }}
-          PACKAGE_MANAGER: ${{ matrix.package_manager }}
+          PACKAGE_MANAGER: ${{ env.TERMUX_PACKAGE_MANAGER }}
           SOURCE_SHORT_SHA: ${{ needs.resolve-source.outputs.source_short_sha }}
         run: |
           set -euo pipefail
@@ -184,9 +175,11 @@ jobs:
           ls -lh "$ASSET_GZ" "$ASSET_GZ.sha256" "$ASSET_GZ.source.txt"
 
       - name: Upload Docker release asset
+        if: steps.probe.outputs.compatible != 'false'
+        id: upload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: termux-docker-${{ matrix.package_manager }}-${{ matrix.architecture }}
+          name: termux-docker-${{ env.TERMUX_PACKAGE_MANAGER }}-${{ env.TERMUX_ARCH }}
           path: |
             ${{ steps.archive.outputs.asset }}
             ${{ steps.archive.outputs.checksum }}
@@ -195,12 +188,86 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+  # ARM64 does not guarantee AArch32 execution. Keep each receipt separate:
+  # only an ENOEXEC probe may select a second runner, never a failed build,
+  # smoke test or upload. Both real ARMv7 artifacts are required below.
+  arm-apt:
+    name: Docker apt / arm
+    needs: resolve-source
+    runs-on: ubuntu-24.04-arm
+    env: &arm-apt-env
+      TERMUX_ARCH: arm
+      TERMUX_PACKAGE_MANAGER: apt
+      IMAGE_NAME: termux/termux-docker
+    outputs: &arm-outputs
+      compatible: ${{ steps.probe.outputs.compatible }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps: *image-steps
+
+  arm-apt-retry:
+    name: Docker apt / arm (replacement host)
+    needs: [resolve-source, arm-apt]
+    if: needs.arm-apt.outputs.compatible == 'false'
+    runs-on: ubuntu-24.04-arm
+    env: *arm-apt-env
+    outputs: *arm-outputs
+    steps: *image-steps
+
+  arm-pacman:
+    name: Docker pacman / arm
+    needs: resolve-source
+    runs-on: ubuntu-24.04-arm
+    env: &arm-pacman-env
+      TERMUX_ARCH: arm
+      TERMUX_PACKAGE_MANAGER: pacman
+      IMAGE_NAME: termux/termux-docker-pacman
+    outputs: *arm-outputs
+    steps: *image-steps
+
+  arm-pacman-retry:
+    name: Docker pacman / arm (replacement host)
+    needs: [resolve-source, arm-pacman]
+    if: needs.arm-pacman.outputs.compatible == 'false'
+    runs-on: ubuntu-24.04-arm
+    env: *arm-pacman-env
+    outputs: *arm-outputs
+    steps: *image-steps
+
+  require-arm-images:
+    name: Require both native ARMv7 images
+    needs: [arm-apt, arm-apt-retry, arm-pacman, arm-pacman-retry]
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Check build, smoke and artifact receipts
+        env:
+          APT_RESULT: ${{ needs.arm-apt.result }}
+          APT_SUPPORTED: ${{ needs.arm-apt.outputs.compatible }}
+          APT_ARTIFACT: ${{ needs.arm-apt.outputs.artifact }}
+          APT_RETRY_RESULT: ${{ needs.arm-apt-retry.result }}
+          APT_RETRY_SUPPORTED: ${{ needs.arm-apt-retry.outputs.compatible }}
+          APT_RETRY_ARTIFACT: ${{ needs.arm-apt-retry.outputs.artifact }}
+          PACMAN_RESULT: ${{ needs.arm-pacman.result }}
+          PACMAN_SUPPORTED: ${{ needs.arm-pacman.outputs.compatible }}
+          PACMAN_ARTIFACT: ${{ needs.arm-pacman.outputs.artifact }}
+          PACMAN_RETRY_RESULT: ${{ needs.arm-pacman-retry.result }}
+          PACMAN_RETRY_SUPPORTED: ${{ needs.arm-pacman-retry.outputs.compatible }}
+          PACMAN_RETRY_ARTIFACT: ${{ needs.arm-pacman-retry.outputs.artifact }}
+        run: python3 -B .github/scripts/arm_gate.py verify
+
   attach-to-published-release:
     name: Attach Docker assets to published release
     permissions:
       contents: write
-    if: ${{ github.event_name == 'release' }}
-    needs: [resolve-source, build-images]
+    if: >-
+      !cancelled() && github.event_name == 'release' &&
+      needs.resolve-source.result == 'success' && needs.build-images.result == 'success' &&
+      needs.require-arm-images.result == 'success'
+    needs: [resolve-source, build-images, require-arm-images]
     runs-on: ubuntu-24.04
     steps:
       - name: Download Docker assets

@@ -25,3 +25,5 @@ jobs:
         run: python3 -B -m unittest discover -s .github/scripts -p test_upstream_sync.py -v
       - name: Exercise Pacman mirror failover and package verification
         run: bash .github/scripts/test-pacman-primary.sh
+      - name: Exercise native ARMv7 selection and release gate
+        run: python3 -B -m unittest discover -s .github/scripts -p test_arm_gate.py -v
