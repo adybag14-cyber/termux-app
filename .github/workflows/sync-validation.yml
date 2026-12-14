@@ -18,6 +18,10 @@ jobs:
   sync-tests:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: Exercise source merges, workflow retention and push races
         run: python3 -B -m unittest discover -s .github/scripts -p test_upstream_sync.py -v
+      - name: Exercise Pacman mirror failover and package verification
+        run: bash .github/scripts/test-pacman-primary.sh

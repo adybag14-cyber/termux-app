@@ -24,10 +24,12 @@ on:
   pull_request:
     paths:
       - '.github/workflows/build_termux_docker_release_assets.yml'
+      - '.github/scripts/pacman-primary.bash'
+      - '.github/scripts/test-pacman-primary.sh'
       - '.github/workflows/weekly-upstream-sync-release.yml'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: termux-docker-release-assets-${{ github.event.release.tag_name || github.ref }}
@@ -100,8 +102,16 @@ jobs:
             image_name: termux/termux-docker-pacman
     runs-on: ${{ matrix.runner }}
     steps:
+      - name: Checkout Pacman primary-mirror helper
+        if: matrix.package_manager == 'pacman'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: ci-tools
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Checkout pinned termux-docker source
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: termux/termux-docker
           ref: ${{ needs.resolve-source.outputs.source_sha }}
@@ -115,6 +125,9 @@ jobs:
           TERMUX_PACKAGE_MANAGER: ${{ matrix.package_manager }}
         run: |
           set -euo pipefail
+          if [[ "$TERMUX_PACKAGE_MANAGER" == pacman ]]; then
+            source "$GITHUB_WORKSPACE/ci-tools/.github/scripts/pacman-primary.bash"
+          fi
           ./generate.sh
 
       - name: Smoke-test image
@@ -154,7 +167,7 @@ jobs:
           ls -lh "$ASSET_GZ" "$ASSET_GZ.sha256" "$ASSET_GZ.source.txt"
 
       - name: Upload Docker release asset
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: termux-docker-${{ matrix.package_manager }}-${{ matrix.architecture }}
           path: |
@@ -167,12 +180,14 @@ jobs:
 
   attach-to-published-release:
     name: Attach Docker assets to published release
+    permissions:
+      contents: write
     if: ${{ github.event_name == 'release' }}
     needs: [resolve-source, build-images]
     runs-on: ubuntu-24.04
     steps:
       - name: Download Docker assets
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: termux-docker-*
           path: release-assets
