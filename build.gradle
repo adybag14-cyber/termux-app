@@ -1,6 +1,13 @@
 buildscript {
+    // Shared Actions runners can exhaust Maven Central's per-IP request limit.
+    ext.ciCentral = System.getenv("GITHUB_ACTIONS") == "true" ?
+        "https://maven-central.storage-download.googleapis.com/maven2/" : null
     repositories {
-        mavenCentral()
+        if (ciCentral) {
+            maven { url = ciCentral }
+        } else {
+            mavenCentral()
+        }
         google()
     }
     dependencies {
@@ -11,7 +18,18 @@ buildscript {
 allprojects {
     repositories {
         google()
-        mavenCentral()
+        if (rootProject.ext.ciCentral) {
+            maven { url = rootProject.ext.ciCentral }
+        } else {
+            mavenCentral()
+        }
         maven { url "https://jitpack.io" }
+    }
+
+    // Robolectric downloads Android runtime jars outside Gradle's repositories.
+    if (rootProject.ext.ciCentral) {
+        tasks.withType(Test).configureEach {
+            systemProperty "robolectric.dependency.repo.url", rootProject.ext.ciCentral
+        }
     }
 }

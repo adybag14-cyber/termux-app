@@ -27,6 +27,7 @@ on:
       - '.github/scripts/arm_gate.py'
       - '.github/scripts/test_arm_gate.py'
       - '.github/scripts/pacman-primary.bash'
+      - '.github/scripts/pacman-bootstrap.patch'
       - '.github/scripts/test-pacman-primary.sh'
       - '.github/workflows/weekly-upstream-sync-release.yml'
 
@@ -129,6 +130,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$TERMUX_PACKAGE_MANAGER" == pacman ]]; then
+            git apply "$GITHUB_WORKSPACE/ci-tools/.github/scripts/pacman-bootstrap.patch"
             source "$GITHUB_WORKSPACE/ci-tools/.github/scripts/pacman-primary.bash"
           fi
           ./generate.sh
@@ -143,9 +145,14 @@ jobs:
             test "$PREFIX" = /data/data/com.termux/files/usr
             command -v bash >/dev/null
             command -v uname >/dev/null
+            if [ "$1" = pacman ]; then
+              pacman -Q resolv-conf
+              set -- "$PREFIX"/var/lib/pacman/local/resolv-conf-*/desc
+              test "$#" -eq 1 && test -f "$1" || exit 1
+            fi
             printf "termux-docker-ok "
             uname -m
-          '
+          ' sh "$TERMUX_PACKAGE_MANAGER"
           if [[ "$TERMUX_ARCH" == arm ]]; then
             ref="$IMAGE_NAME:$TERMUX_ARCH"
             test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ref")" = linux/arm
