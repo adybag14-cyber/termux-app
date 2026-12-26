@@ -1,5 +1,5 @@
-# Sourced only for termux-docker's pacman generator. Keep the upstream source
-# intact and limit fallback to the two Termux-Pacman primary HTTPS origins:
+# Sourced only for termux-docker's pacman generator. Limit fallback
+# to the two Termux-Pacman primary HTTPS origins:
 # https://termux-pacman.dev/mirrors/
 curl() {
     local url="${!#}" prefix='https://sync.termux-pacman.dev/main/'

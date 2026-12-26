@@ -1,0 +1,17 @@
+--- a/generate.sh
++++ b/generate.sh
+@@ -304,6 +304,14 @@
+ 	if [ "$package_dependencies" != "null" ]; then
+ 		local dep
+ 		for dep in $package_dependencies; do
++			# Let pacman -Syu upgrade packages already in the bootstrap. Overlaying
++			# a second version would register two local owners for the same name.
++			if awk -v name="$dep" '
++				$0 == "%NAME%" { getline; if ($0 == name) found = 1 }
++				END { exit !found }
++			' "${TERMUX_DOCKER__ROOTFS}${TERMUX__PREFIX}"/var/lib/pacman/local/*/desc; then
++				continue
++			fi
+ 			if [ ! -e "${TERMUX_DOCKER__PKGDIR}/${dep}" ]; then
+ 				pull_package_pacman "$dep"
+ 			fi

@@ -3,3 +3,6 @@
 *.gradle    text eol=lf
 *.mk        text eol=lf
 *.sh        text eol=lf
+*.bash      text eol=lf
+# Unified diff context starts with a space before the original shell tabs.
+.github/scripts/*.patch text eol=lf whitespace=-space-before-tab
